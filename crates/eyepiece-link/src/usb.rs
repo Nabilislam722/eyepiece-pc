@@ -31,6 +31,8 @@ pub struct UsbDevice {
     pub device: Device,
     pub interface: Interface,
     pub endpoints: BulkEndpoints,
+    /// the goggles' USB serial number, if they report one
+    pub serial: Option<String>,
 }
 
 struct Candidate {
@@ -39,18 +41,21 @@ struct Candidate {
     interfaces: Vec<u8>,
 }
 
+fn device_serial(device: &DeviceInfo) -> Result<Option<String>, String> {
+    match device.serial_number() {
+        Some(serial) => Ok(Some(serial.to_owned())),
+        None => device
+            .get_serial_number_string()
+            .wait()
+            .map_err(|e| format!("cannot read Goggles USB serial number ({e})")),
+    }
+}
+
 fn serial_matches(device: &DeviceInfo, wanted: Option<&str>) -> Result<bool, String> {
     let Some(wanted) = wanted else {
         return Ok(true);
     };
-    let serial = match device.serial_number() {
-        Some(serial) => Some(serial.to_owned()),
-        None => device
-            .get_serial_number_string()
-            .wait()
-            .map_err(|e| format!("cannot read Goggles USB serial number ({e})"))?,
-    };
-    Ok(serial.as_deref() == Some(wanted))
+    Ok(device_serial(device)?.as_deref() == Some(wanted))
 }
 
 /// The one message for "not there": no goggles, or goggles in another USB mode.
@@ -129,6 +134,7 @@ fn link_order(mut interfaces: Vec<u8>) -> Vec<u8> {
 /// Open the goggles and claim a free link interface (the highest first).
 pub fn open_link(serial: Option<&str>) -> Result<UsbDevice, String> {
     let candidate = find_candidate(serial)?;
+    let serial = device_serial(&candidate.device).ok().flatten();
     let device = candidate.device.open().wait().map_err(|e| {
         format!("cannot open the goggles' USB device (check driver and permissions: {e})")
     })?;
@@ -148,7 +154,7 @@ pub fn open_link(serial: Option<&str>) -> Result<UsbDevice, String> {
         })?;
         Ok((interface, endpoints))
     })?;
-    Ok(UsbDevice { device, interface, endpoints })
+    Ok(UsbDevice { device, interface, endpoints, serial })
 }
 
 /// Claiming an interface another process holds: busy (Linux, macOS), access denied (Windows:

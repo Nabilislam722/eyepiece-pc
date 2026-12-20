@@ -296,6 +296,17 @@ impl Inner {
         });
     }
 
+    /// A handle ends its own stream: the channel's entries go only if they are still this stream's
+    /// (the goggles may have handed the channel to a newer stream since this one ended).
+    fn drop_own_stream(&self, channel: u8, state: &Arc<StreamState>, why: &str) {
+        let ours = |m: &Mutex<HashMap<u8, Arc<StreamState>>>| lock(m).get(&channel).is_some_and(|s| Arc::ptr_eq(s, state));
+        if ours(&self.streams) || ours(&self.opening) {
+            self.drop_stream(channel, why);
+        } else {
+            state.end(why);
+        }
+    }
+
     /// The connection is gone: requests in flight fail now, streams end, waiting frames fail.
     fn lose(&self, why: String) {
         {
@@ -477,6 +488,8 @@ pub struct ControlLink {
     pub welcome: pb::Welcome,
     /// the claimed interface's number
     pub interface: u8,
+    /// the goggles' USB serial number (None: unknown, or not over USB)
+    pub serial: Option<String>,
 }
 
 /// The process's connection, while anyone holds it: the goggles monitor and the PC Display
@@ -489,6 +502,15 @@ pub fn shared(serial: Option<&str>) -> Result<Arc<ControlLink>, String> {
     let mut s = lock(&SHARED);
     if let Some(link) = s.upgrade() {
         if link.alive() {
+            // never another pair of goggles than the one asked for
+            if let (Some(want), Some(have)) = (serial, link.serial.as_deref()) {
+                if want != have {
+                    return Err(format!(
+                        "already connected to the goggles with USB serial {have}: stop the session and close the \
+                         Goggles page's connection before selecting {want}"
+                    ));
+                }
+            }
             return Ok(link);
         }
         // a lost connection that someone still holds keeps its interface claimed: let it go, so
@@ -517,7 +539,8 @@ impl ControlLink {
         let reader = EndpointRead::new(in_ep, RECV_MAX).with_num_transfers(4).with_read_timeout(POLL);
         let writer = EndpointWrite::new(out_ep, FRAME_HEADER + STREAM_CHUNK).with_write_timeout(WRITE_TIMEOUT);
         let interface = e.interface_number;
-        let link = ControlLink::start(reader, writer, interface);
+        let mut link = ControlLink::start(reader, writer, interface);
+        link.serial = usb.serial.clone();
         *lock(&link.usb) = Some(usb);
         link.hello(client)
     }
@@ -531,7 +554,7 @@ impl ControlLink {
             std::thread::Builder::new().name("tg-link-rx".into()).spawn(move || r.read_loop(reader)).unwrap(),
             std::thread::Builder::new().name("tg-link-tx".into()).spawn(move || w.write_loop(writer)).unwrap(),
         ];
-        ControlLink { inner, threads: Mutex::new(threads), usb: Mutex::new(None), welcome: pb::Welcome::default(), interface }
+        ControlLink { inner, threads: Mutex::new(threads), usb: Mutex::new(None), welcome: pb::Welcome::default(), interface, serial: None }
     }
 
     /// Hello → Welcome, and the protocol check (the versions match exactly).
@@ -818,7 +841,7 @@ impl LinkStream {
             return;
         }
         let ended = self.state.ended().is_some();
-        self.link.inner.drop_stream(self.channel, "closed");
+        self.link.inner.drop_own_stream(self.channel, &self.state, "closed");
         if !ended && self.link.alive() {
             let _ = self.link.request(
                 pb::request::Body::StreamClose(pb::StreamClose { channel: self.channel.into() }),
