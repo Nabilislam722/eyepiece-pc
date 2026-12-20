@@ -35,8 +35,9 @@ web UI's RPC.
 ## Requirements
 
 eyepiece-pc 0.5.0 needs tinkerglass with control protocol 2 (the release after 0.4.0) and its PC Display mod 0.6.0
-or newer on the goggles, in tinkerglass's USB mode. Older goggles get "update tinkerglass on the goggles"; a newer
-tinkerglass needs a newer eyepiece-pc ("update eyepiece-pc"). See [transports](docs/transports.md).
+or newer on the goggles, in tinkerglass's USB mode. Older goggles get "update tinkerglass on the goggles". Later
+tinkerglass releases on control protocol 2 keep working; only a newer control protocol needs a newer eyepiece-pc
+("update eyepiece-pc"). See [transports](docs/transports.md).
 
 ## Quick start
 
