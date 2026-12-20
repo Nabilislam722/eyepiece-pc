@@ -888,15 +888,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires stationary goggles and a separately started hardware bridge"]
+    #[ignore = "requires stationary goggles with tinkerglass and PC Display"]
     fn device_pane_reconfiguration() {
         use std::sync::mpsc;
         use std::time::Instant;
 
-        let addr = std::env::var("EYEPIECE_TEST_BRIDGE").expect("EYEPIECE_TEST_BRIDGE is required");
-        let transport = match std::env::var("EYEPIECE_TEST_TRANSPORT").as_deref().unwrap_or("tcp") {
+        // USB: the bridge is launched (without head tracking) for every connection; TCP: a bridge
+        // started with -p at EYEPIECE_TEST_BRIDGE
+        let addr = std::env::var("EYEPIECE_TEST_BRIDGE").unwrap_or_default();
+        let transport = match std::env::var("EYEPIECE_TEST_TRANSPORT").as_deref().unwrap_or("usb") {
             "tcp" => eyepiece_link::LinkTransport::Tcp,
-            "usb" => eyepiece_link::LinkTransport::Usb { serial: None, launch: None },
+            "usb" => eyepiece_link::LinkTransport::Usb { serial: None, launch: Some(vec!["-1".into(), "-H".into()]) },
             value => panic!("unsupported EYEPIECE_TEST_TRANSPORT: {value}"),
         };
         let codec = std::env::var("EYEPIECE_TEST_CODEC").unwrap_or_else(|_| "h264".into());

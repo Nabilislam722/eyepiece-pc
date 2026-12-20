@@ -98,9 +98,9 @@ fn find_candidate(serial: Option<&str>) -> Result<Candidate, String> {
 }
 
 /// Both link interfaces are held: who usually holds them.
-pub const LINKS_BUSY: &str = "both link interfaces of the goggles are in use: close one of these, then \
-     connect again: another eyepiece-pc, a second tinkerglass web app tab or window, a tinkerglass \
-     command in a terminal (tg screencast, tg shell); none of these: replug the goggles";
+pub const LINKS_BUSY: &str = "both link interfaces of the goggles are in use by other programs (another \
+     eyepiece-pc, a second tinkerglass web app tab or window, a tg command such as tg screencast): close \
+     one, or replug the goggles";
 
 /// A claim that failed: held by another program, or another error.
 #[derive(Debug)]
