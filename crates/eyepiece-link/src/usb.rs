@@ -24,9 +24,7 @@ fn is_link(class: u8, subclass: u8, protocol: u8) -> bool {
 pub struct BulkEndpoints {
     pub interface_number: u8,
     pub in_address: u8,
-    pub in_max_packet_size: usize,
     pub out_address: u8,
-    pub out_max_packet_size: usize,
 }
 
 pub struct UsbDevice {
@@ -201,7 +199,7 @@ fn bulk_endpoints(
         if endpoint.transfer_type() != TransferType::Bulk || endpoint.max_packet_size() == 0 {
             return Err(format!("{name} {interface_number} has an invalid endpoint descriptor"));
         }
-        let value = (endpoint.address(), endpoint.max_packet_size());
+        let value = endpoint.address();
         let slot = match endpoint.direction() {
             Direction::In => &mut input,
             Direction::Out => &mut output,
@@ -210,17 +208,15 @@ fn bulk_endpoints(
             return Err(format!("{name} {interface_number} has duplicate endpoint directions"));
         }
     }
-    let (in_address, in_max_packet_size) = input
+    let in_address = input
         .ok_or_else(|| format!("{name} {interface_number} has no bulk IN endpoint"))?;
-    let (out_address, out_max_packet_size) = output
+    let out_address = output
         .ok_or_else(|| format!("{name} {interface_number} has no bulk OUT endpoint"))?;
 
     Ok(BulkEndpoints {
         interface_number,
         in_address,
-        in_max_packet_size,
         out_address,
-        out_max_packet_size,
     })
 }
 
@@ -265,9 +261,7 @@ mod tests {
             BulkEndpoints {
                 interface_number: 9,
                 in_address: 0x82,
-                in_max_packet_size: 512,
                 out_address: 0x01,
-                out_max_packet_size: 512,
             }
         );
     }
