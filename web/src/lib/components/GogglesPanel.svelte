@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The goggles over tinkerglass' control link (control 1): the tinkerglass status, the apps
+  // The goggles over tinkerglass' control link (a link interface): the tinkerglass status, the apps
   // and every mod's settings. A change goes to the goggles at once; they check it against their
   // installed schema, and the new state comes back as a report (the goggles' own menu and the
   // tinkerglass web app change the same settings, and those show up here too).
@@ -25,7 +25,7 @@
 
   {#if !goggles?.connected}
     <p class="muted">{goggles?.message || "Looking for the goggles…"}</p>
-    <p class="muted small">This page talks to the goggles over tinkerglass' control interface ("control 1"), which
+    <p class="muted small">This page talks to the goggles over a tinkerglass link interface, which
       exists while the tinkerglass mods run in its USB mode (start at power-on).</p>
   {:else}
     <div class="facts">
