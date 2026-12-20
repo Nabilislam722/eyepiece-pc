@@ -1269,12 +1269,14 @@ mod tests {
         goggles.send(pb::server_message::Body::Event(pb::Event {
             body: Some(pb::event::Body::StreamClosed(pb::StreamClosed { channel: 2, reason: "the mod closed the stream".into() })),
         }));
+        // the session is marked dead before its reason is logged: wait for both
+        let logged = || messages.lock().unwrap().iter().any(|m| m.contains("the mod closed the stream"));
         let until = Instant::now() + Duration::from_secs(2);
-        while link.alive() && Instant::now() < until {
+        while (link.alive() || !logged()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!link.alive());
-        assert!(messages.lock().unwrap().iter().any(|m| m.contains("the mod closed the stream")), "{:?}", messages.lock().unwrap());
+        assert!(logged(), "{:?}", messages.lock().unwrap());
         link.close();
         assert!(control.alive());
     }
