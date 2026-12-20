@@ -10,13 +10,11 @@ Rust (the lockfile has Edition 2024 dependencies, so old Cargo versions fail) an
 macOS Nix shell is not supported: its Swift 5.10 and macOS 14 SDK are too old for the `apple-metal` dependency.
 
 ```sh
-brew install rust ffmpeg pkg-config llvm android-platform-tools
+brew install rust ffmpeg pkg-config llvm
 export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 cargo build --release
 ```
-
-Make sure Homebrew's `bin` directory (typically `/opt/homebrew/bin`) is on `PATH` so `adb` is found.
 
 ## Running
 

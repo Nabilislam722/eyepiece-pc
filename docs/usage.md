@@ -37,18 +37,18 @@ eyepiece-pc --no-video --print-pose                 # head tracking only
 eyepiece-pc --source pipewire --restore-token ~/.config/eyepiece.token   # Wayland portal, no root
 eyepiece-pc --source test --preview                 # test pattern + local ffplay preview
 eyepiece-pc --source file --input clip.mkv
-eyepiece-pc --transport usb-bulk                    # only the tinkerglass USB video interface
-eyepiece-pc --no-deploy                             # use a bridge that is already running
+eyepiece-pc --serial <serial>                       # one of several connected goggles
+eyepiece-pc --no-launch                             # use a bridge that is already running
 ```
 
 By default eyepiece-pc starts the bridge itself, so there is no need to open PC Display in the goggles'
-menu first (a bridge started there hands over by itself). It asks tinkerglass's menu service to launch the
-installed PC Display bridge (`/vendor/tinkerglass/current/mods/pcdisplay/bin/pcdisplay_bridge`) with `-1 -l <log>`
-plus any `--bridge-args`; nothing is pushed to the goggles. The bridge exits with the PC session and logs to
+menu first (a bridge started there hands over by itself). Over tinkerglass's control link it launches the
+installed PC Display bridge with `-1` plus any `--bridge-args`, then opens the bridge's stream on the same
+connection ([transport](transports.md)); nothing is pushed to the goggles. The bridge exits with the PC session and logs to
 `/data/vendor/tinkerglass/run/pcdisplay/bridge.log`. Without the mod, or with the tinkerglass mods not
 running, eyepiece-pc stops with a message saying so.
 
-`--no-deploy` uses a bridge that is already running (for example started from More > PC Display).
+`--no-launch` uses a bridge that is already running (for example started from More > PC Display).
 
 ## Resolution, input and statistics
 
@@ -91,6 +91,6 @@ connection.
 
 - [Picture in picture and transparency](pip-and-transparency.md)
 - [Head tracking into games](head-tracking.md)
-- [Transports and USB bulk](transports.md)
+- [Transport](transports.md)
 - [Web UI](web-ui.md)
 - [macOS](macos.md)

@@ -8,14 +8,14 @@ in the [bridge protocol](../protocol/bridge.md); how the display composes layers
 [display composition](display-composition.md).
 
 ```
-PC ──USB video interface (or adb forward tcp:42420)──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 or GFX1 plane
+PC ──link stream (control link on USB, core.link)──► pcdisplay_bridge ──► VC8000D decode ──► VIDEO0 or GFX1 plane
 PC ◄──── head pose / frame stats ──── pcdisplay_bridge ◄── MCU head attitude (100 Hz)
 ```
 
 Everything here is experimental; **never use it while flying.**
 
-The sections after [tinkerglass differences](#tinkerglass-differences) (display modes, options, internals, USB
-bulk) were written for the natartos-era bridge (`eyepiece_bridge`, which put the stream on the display through a
+The sections after [tinkerglass differences](#tinkerglass-differences) (display modes, options, internals) were
+written for the natartos-era bridge (`eyepiece_bridge`, which put the stream on the display through a
 hook in the DJI GUI). The protocol, the display planes and the stream behaviour are the same; the differences are
 listed under tinkerglass differences and win where they disagree.
 
@@ -26,27 +26,26 @@ listed under tinkerglass differences and win where they disagree.
 - [Bridge options](#bridge-options)
 - [Safety](#safety)
 - [Internals](#internals)
-- [USB bulk transport](#usb-bulk-transport)
+- [Link stream](#link-stream)
 - [Build and deploy](#build-and-deploy)
 - [Known limits](#known-limits)
 
 ## Requirements
 
-- tinkerglass installed on the goggles with the **PC Display** mod, and its mods running (install and start steps
-  are in the tinkerglass documentation).
-- `adb` on the PC. In tinkerglass's USB mode the video stream travels over the goggles' own USB interface and
-  `adb` only starts the bridge; without that mode `adb forward` carries the stream.
-- The PC side, **eyepiece-pc** (this repository).
+- tinkerglass with control protocol 2 installed on the goggles with the **PC Display** mod 0.6.0 or newer, its
+  mods running and the goggles in tinkerglass's USB mode (install and start steps are in the tinkerglass
+  documentation).
+- The PC side, **eyepiece-pc** 0.5.0 or newer (this repository). No `adb`.
 
 ## Starting the bridge
 
-1. **From the PC (default).** `eyepiece-pc` writes a launch request for tinkerglass's menu service
-   (`/data/vendor/tinkerglass/run/menu/launch.req`, content `pcdisplay -1 -l <log> <args>`), so the bridge starts as
-   from the goggles' menu. It exits with the PC session (`-1`). A bridge already running from the menu hands over by
-   itself. Nothing is pushed to the goggles; if the mod is not installed, or the tinkerglass mods are not running,
-   `eyepiece-pc` stops with a message saying so. See the [CLI guide](../usage.md).
-2. **From the goggles' menu.** **More → PC Display**, then `eyepiece-pc --no-deploy` (and
-   `adb forward tcp:42420 tcp:42420` when not using the USB interface).
+1. **From the PC (default).** `eyepiece-pc` sends a `Launch` of PC Display's entry with `-1 <args>` over
+   tinkerglass's control link (core.link turns it into the menu service's launch request), so the bridge starts as
+   from the goggles' menu, and opens the bridge's stream with the pid from the answer. The bridge exits with the
+   PC session (`-1`). A bridge already running from the menu hands over by itself. Nothing is pushed to the
+   goggles; if the mod is not installed, or the tinkerglass mods are not running, `eyepiece-pc` stops with a
+   message saying so. See the [CLI guide](../usage.md).
+2. **From the goggles' menu.** **More → PC Display**, then `eyepiece-pc --no-launch`.
 3. **By hand** from `adb shell`: `/vendor/tinkerglass/current/mods/pcdisplay/bin/pcdisplay_bridge -h` lists the
    options. A bridge started from the ADB shell runs in another SELinux domain than the menu's; prefer 1 or 2.
 
@@ -58,7 +57,7 @@ The log is `/data/vendor/tinkerglass/run/pcdisplay/bridge.log`.
   `PANE_ALPHA`, `RECONFIG` and `GUI_ALPHA`. One started from the goggles' menu has already opened its decoder
   for the waiting screen, so it offers mono panel video and `GUI_ALPHA` only.
 - **Nothing outlives a connection.** A disconnect releases the stream, the pane and the GUI opacity.
-- **Transport.** The USB video interface needs no bridge option; see [transports](../transports.md).
+- **Transport.** The [link stream](#link-stream) needs no bridge option; TCP only with `-p` (host tests).
 
 ## Display modes
 
@@ -157,8 +156,7 @@ configured through the protocol, not through options.
   on a separate thread.
 - `dispout.c` drives the display, tracks scan-out buffers across VOPs, and reclaims dropped frames. A
   buffer rejected by every VOP stays with its caller.
-- `usb_bulk.c` pumps the USB video interface's endpoints (tinkerglass's USB service owns the function).
-  `headtrack.c` gets the head attitude from tinkerglass's hub.
+- `headtrack.c` gets the head attitude from tinkerglass's hub.
 
 Ownership rules to keep when changing decoder, display or reconnect code:
 
@@ -170,27 +168,15 @@ Ownership rules to keep when changing decoder, display or reconnect code:
   failure and exits. If the head-tracking reader cannot start, its helper is terminated and reaped;
   video stays available.
 
-## USB bulk transport
+## Link stream
 
-*tinkerglass:* the video interface is part of tinkerglass's USB mode (interface `ff/54/03`, owned by its USB service),
-not something the bridge creates; there is no `-B`, no recovery snapshot and no gadget switch by the bridge. The
-description below is the natartos-era `-B` mode.
-
-`-B` adds a separately named `ffs.eyepiece` FunctionFS vendor interface without reusing DJI's bulk services.
-TCP listeners stay available. This is **experimental**: do not treat it as ready for normal use.
-
-- The gadget switch temporarily disconnects USB. Normal shutdown restores the previous binding, and
-  startup checks a recovery snapshot in `/data/local/tmp/eyepiece.bulk-state`; an unreadable or
-  invalid snapshot prevents startup without changing the gadget. A power cycle returns the runtime
-  gadget configuration to stock if recovery fails.
-- Endpoint pumps use bounded 64 KiB staging buffers and blocking FunctionFS reads and writes (endpoint
-  files do not implement `.poll`). The socketpair between the pumps and the bridge uses non-blocking polling
-  with a 500 ms send deadline. A stop flag, `SIGUSR1` wake-ups and thread joins bound teardown.
-- Measured on a Mac at High-Speed: ping/pong about 0.4 ms RTT, and sustained 1080p 20 Mbit/s streams at about
-  20 fps without drops.
-- Intermittent USB resets can occur independently and interrupt ADB or bulk sessions.
-
-The host side is described in [transports](../transports.md).
+The bridge offers a stream (tinkerglass's `tg_stream.h`, `run/pcdisplay/stream.sock`) and writes its `ready`
+marker once it listens, so a `Launch` answer means the stream can be opened. A client opens it with
+`StreamOpen "pcdisplay"` (with the launched pid) on its connection of tinkerglass's control link, and core.link
+relays the bytes in frames of the stream's channel on that connection's USB link interface. The bridge serves one
+client at a time; a session starts when the bridge accepts the stream (it sends its `Info` at once) and ends at
+the client's `Quit`, when the stream ends, or after 5 s of silence. The host side is described in
+[transports](../transports.md).
 
 ## Build and deploy
 
@@ -213,10 +199,9 @@ goggles and never writes to `/vendor`.
 - **Large size or format changes under load**, for example an 88 fps stream, can make the decoder stop time out.
   Position-only moves avoid the decoder restart; other changes drain frames first.
 - Display error `-1001` is a generic HAL rejection and does not prove a full queue.
-- SELinux enforcing, USB bulk soak tests, forced IN backpressure on USB bulk, and real desktop capture over bulk
-  are untested.
+- SELinux enforcing, link stream soak tests and backpressure on the link stream are untested.
 
-Typical numbers for a 552×300 opaque HEVC pane at 100 fps over `adb`: no drops, capture-to-submit about 6.5 ms p50
+Typical numbers for a 552×300 opaque HEVC pane at 100 fps over TCP (an earlier transport): no drops, capture-to-submit about 6.5 ms p50
 and 9.5 ms p95; per frame, about 2.2 ms conversion, 4 µs cache sync and 45 µs display push. The first frames of a
 stream take tens of milliseconds (decoder start and backdrop acknowledgement); that backlog is skipped rather than
 displayed.

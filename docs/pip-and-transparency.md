@@ -55,7 +55,7 @@ Both apply live from the [web UI](web-ui.md), without restarting the decoder. Se
 
 ## Bridge requirements and reconnecting
 
-- eyepiece-pc starts the bridge with `-1` (it exits with the session); panes need that mode. With `--no-deploy`,
+- eyepiece-pc starts the bridge with `-1` (it exits with the session); panes need that mode. With `--no-launch`,
   start the bridge from More > PC Display, which offers mono panel video only.
 - Nothing is kept across a disconnect: the display is released, and `--reconnect` sets the stream, the pane and
   both opacities up again on the new connection.

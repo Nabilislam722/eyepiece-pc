@@ -12,7 +12,7 @@ Start with the [project README](../README.md) for an overview.
 | [Command-line usage](usage.md) | Starting a stream, resolution, statistics, options |
 | [Picture in picture and transparency](pip-and-transparency.md) | GFX1 pane, colour key, GUI and pane opacity |
 | [Head tracking into games](head-tracking.md) | opentrack output, Wine/Proton, Linux games |
-| [Transports and USB bulk](transports.md) | tinkerglass's video interface and `adb forward` |
+| [Transport](transports.md) | The goggles' link interfaces and the bridge's link stream |
 | [Web UI](web-ui.md) | The browser interface, live settings, preview |
 | [macOS](macos.md) | ScreenCaptureKit, VideoToolbox, the app bundle |
 
