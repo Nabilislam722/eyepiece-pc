@@ -343,7 +343,10 @@ impl Inner {
             // anything before the Welcome was queued for an earlier client
             _ if !welcomed => {}
             Body::Response(r) => {
-                let done = lock(&self.pending).remove(&r.id);
+                // under the lock until the answer is handed over: a request that times out checks
+                // for an answer that came late under the same lock (see `ControlLink::request`)
+                let mut pending = lock(&self.pending);
+                let done = pending.remove(&r.id);
                 // the stream exists before its first frame can arrive; a StreamOpen nobody waits
                 // for any more (its timeout) is closed again
                 if let Some(pb::response::Body::StreamOpened(o)) = &r.body {
@@ -359,6 +362,7 @@ impl Inner {
                 if let Some(done) = done {
                     let _ = done.send(r);
                 }
+                drop(pending);
             }
             Body::Event(e) => match e.body {
                 Some(pb::event::Body::StreamClosed(c)) => {
@@ -487,6 +491,9 @@ pub fn shared(serial: Option<&str>) -> Result<Arc<ControlLink>, String> {
         if link.alive() {
             return Ok(link);
         }
+        // a lost connection that someone still holds keeps its interface claimed: let it go, so
+        // the new one gets the same interface (not the one the web app uses)
+        link.close();
     }
     let link = Arc::new(ControlLink::open(serial, CLIENT)?);
     *s = Arc::downgrade(&link);
@@ -594,7 +601,20 @@ impl ControlLink {
             Ok(Err(e)) => Err(format!("{what}: {e}")),
             Err(_) => Err(format!("{what}: the USB write did not complete")),
         };
-        lock(&self.inner.pending).remove(&id);
+        // an answer that came after the timeout: a stream it opened would wait for a reader forever
+        let late = {
+            let mut pending = lock(&self.inner.pending);
+            pending.remove(&id);
+            rx.try_recv().ok()
+        };
+        if result.is_err() {
+            if let Some(pb::Response { body: Some(pb::response::Body::StreamOpened(o)), .. }) = late {
+                if let Ok(ch) = u8::try_from(o.channel) {
+                    self.inner.drop_stream(ch, "its request timed out");
+                }
+                self.inner.fire(pb::request::Body::StreamClose(pb::StreamClose { channel: o.channel }));
+            }
+        }
         result
     }
 
@@ -810,14 +830,10 @@ impl LinkStream {
 }
 
 impl Drop for LinkStream {
+    /// Waits for the StreamClose's answer: a frame only queued would be thrown away when this held
+    /// the last reference to the connection, which closes right after.
     fn drop(&mut self) {
-        if !self.closed.swap(true, Ordering::Relaxed) {
-            let ended = self.state.ended().is_some();
-            self.link.inner.drop_stream(self.channel, "closed");
-            if !ended && self.link.alive() {
-                self.link.inner.fire(pb::request::Body::StreamClose(pb::StreamClose { channel: self.channel.into() }));
-            }
-        }
+        self.close();
     }
 }
 
