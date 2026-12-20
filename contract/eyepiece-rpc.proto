@@ -392,7 +392,7 @@ message Acknowledgement {
   uint32 status = 2;
 }
 
-// ---- the goggles over tinkerglass' control link (control 1) ----------------------------------
+// ---- the goggles over tinkerglass' control link ------------------------------------------------
 // eyepiece-pc keeps the control link open while it runs and reports what it sees: unsolicited,
 // whenever something changed, and after GetState.
 

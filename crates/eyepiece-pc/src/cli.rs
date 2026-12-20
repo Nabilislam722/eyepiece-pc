@@ -44,8 +44,8 @@ pub struct Args {
     pub host: Option<String>,
     /// don't start a bridge for this session: use the one already running on the goggles
     /// (started from their menu). Default: start tinkerglass's bridge (PC Display) through the
-    /// goggles' control interface; it replaces a bridge started from the menu and exits with
-    /// this session
+    /// goggles' control link; it replaces a bridge started from the menu and exits with this
+    /// session
     #[arg(long, alias = "no-deploy")]
     #[serde(alias = "no_deploy")]
     pub no_launch: bool,
@@ -584,7 +584,7 @@ pub fn launch_args(bridge_args: &str) -> Vec<String> {
 }
 
 /// USB unless `--host` names a TCP bridge (tests). USB starts the bridge through the control
-/// interface first, unless `--no-launch`.
+/// link first, unless `--no-launch`, and opens its stream on the same connection.
 fn pick_connection(a: &Args) -> Result<(String, LinkTransport), String> {
     if let Some(host) = &a.host {
         if host.rsplit_once(':').is_none_or(|(h, p)| h.is_empty() || p.parse::<u16>().is_err()) {
@@ -594,7 +594,7 @@ fn pick_connection(a: &Args) -> Result<(String, LinkTransport), String> {
     }
     Ok((
         String::new(),
-        LinkTransport::UsbBulk {
+        LinkTransport::Usb {
             serial: a.serial.clone(),
             launch: (!a.no_launch).then(|| launch_args(&a.bridge_args)),
         },
@@ -708,8 +708,8 @@ pub fn prepare(a: &Args, log: &LogFn) -> Result<Option<Prepared>, String> {
         video: !a.no_video,
         link,
         reconnect: a.reconnect,
-        // a bridge this session launched (-1) exits with it anyway; Quit makes that immediate (over USB a
-        // session's end is otherwise only seen at the bridge's read timeout, seconds of a frozen picture).
+        // a bridge this session launched (-1) exits with it anyway (its stream ends); Quit says so first,
+        // also when the stream's end does not reach the goggles (a killed eyepiece-pc: their 5 s silence timeout).
         // A bridge started from the goggles' menu (--no-launch) stays for the next client.
         stop_bridge: a.stop_bridge || (!a.no_launch && !a.no_connect),
         dump: a.dump.clone(),
@@ -810,15 +810,15 @@ mod tests {
     #[test]
     fn usb_is_the_only_normal_connection_and_launches_the_bridge() {
         let (_, t) = pick_connection(&Args::default()).unwrap();
-        assert!(matches!(t, LinkTransport::UsbBulk { serial: None, launch: Some(ref a) } if a == &["-1"]));
+        assert!(matches!(t, LinkTransport::Usb { serial: None, launch: Some(ref a) } if a == &["-1"]));
         let args = Args::try_parse_from(["eyepiece-pc", "--serial", "S", "--bridge-args=-H -F 4"]).unwrap();
         let (_, t) = pick_connection(&args).unwrap();
-        assert!(matches!(t, LinkTransport::UsbBulk { serial: Some(ref s), launch: Some(ref a) }
+        assert!(matches!(t, LinkTransport::Usb { serial: Some(ref s), launch: Some(ref a) }
             if s == "S" && a == &["-1", "-H", "-F", "4"]));
         // --no-launch (and the old name) uses the running bridge
         for flag in ["--no-launch", "--no-deploy"] {
             let (_, t) = pick_connection(&Args::try_parse_from(["eyepiece-pc", flag]).unwrap()).unwrap();
-            assert!(matches!(t, LinkTransport::UsbBulk { launch: None, .. }));
+            assert!(matches!(t, LinkTransport::Usb { launch: None, .. }));
         }
         // TCP only for a test bridge, by HOST:PORT
         let (addr, t) = pick_connection(&Args::try_parse_from(["eyepiece-pc", "--host", "127.0.0.1:4242"]).unwrap()).unwrap();

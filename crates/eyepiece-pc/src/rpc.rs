@@ -1093,7 +1093,7 @@ fn run_worker(
         }
     }
     let preview = Arc::new(Mutex::new(preview::Subscription::default()));
-    // the goggles over the control link (control 1): status and the mods' settings, for the UI
+    // the goggles over the control link: status and the mods' settings, for the UI
     let goggles = {
         let tx = output_tx.clone();
         crate::goggles::Monitor::spawn(saved.args.serial.clone(), move |r| {
