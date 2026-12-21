@@ -1,7 +1,7 @@
 export const settingsHelp: Record<string, string> = {
   serial: "USB serial number of the goggles; only needed when more than one pair is connected.",
   host: "HOST:PORT of a bridge started with -p (the host-built bridge of the tests); leave empty for the goggles over USB.",
-  no_launch: "Use a bridge already running on the goggles (started from their menu) instead of starting one through their control interface.",
+  no_launch: "Use a bridge already running on the goggles (started from their menu) instead of starting one through their control link.",
   bridge_args: "Extra arguments passed to the bridge when it is started.",
   stop_bridge: "Ask the bridge to exit when the session stops.",
   reconnect: "Keep trying to reconnect after the bridge disconnects.",

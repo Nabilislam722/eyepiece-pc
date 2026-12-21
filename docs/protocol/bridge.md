@@ -33,8 +33,8 @@ byte stream.
 
 | Transport | Address | Notes |
 |---|---|---|
-| TCP | `127.0.0.1:42420` on the goggles | Reached through `adb forward tcp:42420 tcp:42420`, the default. `-A` listens on all interfaces for a directly reachable bridge (`--host`). |
-| USB bulk | vendor interface of the goggles' USB mode | tinkerglass: interface class/subclass/protocol `ff/54/03` ("tinkerglass video"), one bulk OUT and one bulk IN endpoint, no bridge option; the natartos bridge used its own `ffs.eyepiece` interface with `-B`. See [transports](../transports.md). |
+| Link stream | `StreamOpen "pcdisplay"` on a connection of tinkerglass's control link | The normal path: the bridge listens on `run/pcdisplay/stream.sock` (tinkerglass's `tg_stream.h`) and core.link relays the stream's frames on one of the goggles' USB link interfaces. No bridge option. See [transports](../transports.md). |
+| TCP | `127.0.0.1:PORT` with `-p PORT` | Host tests only (`--host`); `-A` listens on all interfaces. |
 
 Every record is:
 

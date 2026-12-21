@@ -6,7 +6,7 @@ export interface ErrorHelp {
   steps: string[];
 }
 
-const IN_USE = /goggles' (video|control) interface is in use by another program/;
+const IN_USE = /both link interfaces of the goggles are in use/;
 
 export function errorHelp(message: string): ErrorHelp | null {
   if (IN_USE.test(message))
@@ -14,8 +14,8 @@ export function errorHelp(message: string): ErrorHelp | null {
       lead: "Close it, then start again:",
       steps: [
         "a second eyepiece-pc",
-        "a browser tab streaming from tinkerglass' PC Display panel",
-        "a libusb tool such as tg connect",
+        "a second tab or window with the tinkerglass web app",
+        "a tinkerglass command in a terminal (tg screencast, tg shell)",
         "none of these: replug the goggles",
       ],
     };

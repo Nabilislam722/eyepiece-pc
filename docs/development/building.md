@@ -30,7 +30,7 @@ Linux builds the CLI with KMS, X11 and (by default) PipeWire capture. See
 
 Install once: [rustup](https://rustup.rs) (MSVC toolchain, with Visual Studio 2022 or its Build Tools,
 "Desktop development with C++"), [LLVM](https://github.com/llvm/llvm-project/releases) (libclang, found in
-`C:\Program Files\LLVM` by itself), Node.js 24 or newer for the web UI, and `adb` on `PATH`. Then:
+`C:\Program Files\LLVM` by itself), and Node.js 24 or newer for the web UI. Then:
 
 ```pwsh
 cargo build --release                    # → target\release\eyepiece-pc.exe, FFmpeg DLLs next to it

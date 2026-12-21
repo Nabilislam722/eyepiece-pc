@@ -130,7 +130,7 @@ impl Converter {
             )
         } else if self.cfg.letterbox && !same_aspect {
             format!(
-                "scale_vaapi=w={w}:h={h}:mode={m}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
+                "scale_vaapi=w={w}:h={h}:mode={m}:format=bgr0:force_original_aspect_ratio=decrease:force_divisible_by=2,\
                  pad_vaapi=w={w}:h={h}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,\
                  scale_vaapi=format=nv12:out_color_matrix=bt709:out_range=tv"
             )

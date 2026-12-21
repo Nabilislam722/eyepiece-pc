@@ -56,7 +56,6 @@
                 rust-analyzer
                 nodejs_24 # web UI
                 pnpm
-                android-tools # adb
                 git
               ]
               ++ lib.optionals stdenv.hostPlatform.isDarwin [

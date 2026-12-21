@@ -7,7 +7,7 @@ How to install `eyepiece-pc` on the PC, and what the goggles need. To build from
 
 - The DJI Goggles 3 running [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) with its **PC Display**
   mod (see [the goggles side](goggles/bridge.md)).
-- A USB cable to the goggles and `adb` (Android platform-tools) on the PC.
+- A USB cable to the goggles.
 - This tool, `eyepiece-pc`, from a release or built from source.
 
 ## Prebuilt releases
@@ -29,11 +29,11 @@ Download from the GitHub releases page:
   ad-hoc signed, **not Developer ID signed or notarized**, so Gatekeeper can
   block it until the user explicitly approves it in System Settings.
 
-You also need `adb` (Android platform-tools) and the goggles running tinkerglass with the PC Display
-mod. eyepiece-pc starts the bridge installed with the mod by itself; it does not push a bridge to the goggles.
-On Windows the video interface binds WinUSB by itself, so there is no driver to install.
-On macOS, ensure Homebrew's `bin` directory is on PATH so `adb` can be found
-(typically `/opt/homebrew/bin`).
+You also need the goggles running tinkerglass with control protocol 2 and its PC Display mod 0.6.0 or newer
+(eyepiece-pc 0.5.0; see [transports](transports.md)). eyepiece-pc starts the bridge installed with the mod by
+itself; it does not push a bridge to the goggles and does not use `adb`.
+On Windows the goggles' link interfaces bind WinUSB by themselves, so there is no driver to install.
+On Linux the user needs access to the USB device (a udev rule for 2CA3:0020).
 The optional external `--preview` window also requires `ffplay` on PATH.
 
 Recommended on Linux: install to `~/.local/bin` (see [Permissions](#linux-kms-capture-permissions)).

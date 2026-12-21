@@ -4,7 +4,7 @@
  KMS plane / PipeWire / X11 / DXGI ──► convert (GPU: scale, letterbox, NV12) ──► encode (NVENC/VAAPI/…)
         stamped at PC vblank               stage A thread                          stage B thread
                                                                                        │ Annex-B AU, pts = capture time
- opentrack UDP ◄── pose ◄──────── Eyepiece protocol (adb forward tcp:42420) ◄──────────┘──► pcdisplay_bridge
+ opentrack UDP ◄── pose ◄──────── Eyepiece protocol (link stream on USB) ◄─────────────┘──► pcdisplay_bridge
 ```
 
 ## Design and latency
@@ -13,10 +13,10 @@ The workspace crates (`crates/`) keep the engine usable without a UI:
 
 | crate | contents |
 |---|---|
-| `eyepiece-link` | The [bridge protocol](protocol/bridge.md) over a TCP or USB bulk link (vectored writes, no access-unit copy), the receive thread, windowed min-RTT clock sync, keyframe requests, opentrack output, statistics, adb deploy and forward. No FFmpeg. |
+| `eyepiece-link` | The [bridge protocol](protocol/bridge.md) over a link stream (or TCP to a test bridge) without an extra access-unit copy, the receive thread, windowed min-RTT clock sync, keyframe requests, opentrack output, statistics; tinkerglass's control link on a USB link interface (`control`, `usb`). No FFmpeg. |
 | `eyepiece-capture` | The `Capture` trait and its backends: `kms` (libdrm, vblank pacing), `x11` (XShm), `portal` (PipeWire, default feature `pipewire`), `dxgi` (Windows) and `screencapturekit` (macOS), plus `pacer` (refresh decimation). No FFmpeg. |
 | `eyepiece-av` | FFmpeg bindings (bindgen), zero-copy DMA-BUF and CPU frame wrapping, the GPU converter (libavfilter), encoder presets, Annex-B handling, test and file sources. |
-| `eyepiece-pc` | `session::run(Config, Control, Events)` (the library API), `cli` (options to `Config`, adb), and `rpc` (settings, session control and the web server). |
+| `eyepiece-pc` | `session::run(Config, Control, Events)` (the library API), `cli` (options to `Config`), `goggles` (tinkerglass's status and the mods' settings over the control link), and `rpc` (settings, session control and the web server). |
 | `eyepiece-xr` | A separate small tool that forwards the opentrack pose into Monado's remote driver for OpenXR on Linux; see [head tracking](head-tracking.md#openxr-through-monado-linux-experimental). |
 
 Latency measures:
@@ -68,7 +68,7 @@ The [RPC protocol](protocol/rpc.md) and the [web UI](web-ui.md) control the same
 | Windows DXGI | builds in CI, never run; CPU copy through a staging texture |
 | macOS ScreenCaptureKit and VideoToolbox | host-side capture and encoding measured on an M4 Pro (see [encoder measurements](benchmarks/encoder.md)); goggles untested |
 | Stereo to the goggles | unavailable |
-| USB bulk transport | experimental |
+| Link stream on USB (control protocol 2) | validated on Goggles 3 (tinkerglass 0.5.0-dev, PC Display 0.6.0): H.264 1920x1080 at 100 fps and 20 Mbit/s with hardware decoding, capture to display about 10–12 ms (test source), head tracking at 100 Hz, clean exit; not yet with `--no-launch`, `--reconnect` or on Windows |
 
 ## Documentation map
 

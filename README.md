@@ -25,16 +25,23 @@ web UI's RPC.
 - Full-panel video or a movable picture-in-picture pane, with colour-key or source-alpha transparency and live
   GUI and pane opacity.
 - Head tracking into games through opentrack (Windows, and Linux through Wine/Proton).
-- USB through tinkerglass's own video interface (WinUSB on Windows, no driver step), or `adb forward` as the
-  fallback.
+- USB through tinkerglass's control link: a stream to the bridge on one of the goggles' link interfaces
+  (WinUSB on Windows, no driver step, no `adb`).
 - A local browser UI (always running alongside, `--open-web` opens it) with live settings, statistics, head-pose
   view and stream preview; a desktop start (double-click, Finder, the AppImage) adds a tray icon.
 - Many settings change live without restarting the stream, and a stream that was running resumes when the
   web UI server restarts; `--reconnect` rides out a link drop.
 
+## Requirements
+
+eyepiece-pc 0.5.0 needs tinkerglass with control protocol 2 (the release after 0.4.0) and its PC Display mod 0.6.0
+or newer on the goggles, in tinkerglass's USB mode. Older goggles get "update tinkerglass on the goggles". Later
+tinkerglass releases on control protocol 2 keep working; only a newer control protocol needs a newer eyepiece-pc
+("update eyepiece-pc"). See [transports](docs/transports.md).
+
 ## Quick start
 
-1. Get a release or [build from source](docs/development/building.md); install `adb`.
+1. Get a release or [build from source](docs/development/building.md).
 2. Connect the goggles (running tinkerglass with the PC Display mod) over USB.
 3. Run it:
 

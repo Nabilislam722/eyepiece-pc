@@ -62,7 +62,7 @@
   let samples = $state.raw<MetricSample[]>([]);
   let logs = $state.raw<string[]>([]);
   let activeTab = $state("Overview");
-  /** the goggles over tinkerglass' control link (control 1), as the PC side reports them */
+  /** the goggles over tinkerglass' control link, as the PC side reports them */
   let goggles = $state<RpcResponse["goggles"]>(null);
   let statusMessage = $state("");
   const statusHelp = $derived(errorHelp(statusMessage));

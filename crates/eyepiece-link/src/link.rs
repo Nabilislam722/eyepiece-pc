@@ -1,12 +1,10 @@
-//! Connection to the goggles bridge (pcdisplay_bridge, over USB or TCP): send side (video/stream/ping/ctrl), receive thread
+//! Connection to the goggles bridge (pcdisplay_bridge, over a link stream or TCP): send side (video/stream/ping/ctrl), receive thread
 //! (pose, pong, frame reports, log, info), clock sync, IDR requests, opentrack output.
 
 use crate::clock::mono_us;
+use crate::control::{LinkStream, StreamReader};
 use crate::proto::*;
 use crate::stats::{Interval, Snapshot};
-use nusb::io::{EndpointRead, EndpointWrite};
-use nusb::transfer::{Bulk, In, Out};
-use nusb::{Device, Interface};
 use prost::Message;
 use std::collections::VecDeque;
 use std::io::{IoSlice, Read, Write};
@@ -18,12 +16,12 @@ use std::time::{Duration, Instant};
 pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
 
 /// How to reach the bridge. Normal use is USB: the bridge is started through the control link
-/// (control 1) and then reached on the video interface. TCP only reaches a bridge started with
-/// `-p` (the host-built bridge of the interop tests).
+/// on one of the goggles' link interfaces, and its stream is opened on the same connection. TCP
+/// only reaches a bridge started with `-p` (the host-built bridge of the interop tests).
 #[derive(Clone)]
 pub enum LinkTransport {
     Tcp,
-    UsbBulk {
+    Usb {
         serial: Option<String>,
         /// start the bridge first through the control link with these arguments (`-1`, ...);
         /// None: use a bridge that already runs (started from the goggles' menu)
@@ -92,12 +90,9 @@ impl Shared {
 }
 
 pub struct Link {
+    /// The writer; for a link stream, taking it closes the stream ([`Link::close`], and on failure).
     sock: Mutex<Option<Writer>>,
     raw: Option<TcpStream>,
-    /// The claimed video interface; released by [`Link::close`] (with the writer and, by joining
-    /// the receive thread, the reader), not when the last `Arc<Link>` goes, so a new session can
-    /// claim it right away (Windows refuses a second open of a WinUSB interface).
-    usb: Mutex<Option<(Device, Interface)>>,
     rx_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     transport_name: String,
     selected_transport: LinkTransport,
@@ -112,12 +107,12 @@ pub struct Link {
 
 enum Writer {
     Tcp(TcpStream),
-    Usb(EndpointWrite<Bulk>),
+    Stream(LinkStream),
 }
 
 enum Reader {
     Tcp(TcpStream),
-    Usb(EndpointRead<Bulk>),
+    Stream(StreamReader),
 }
 
 fn video_frame_prefix(pts_us: u64, codec: u8, key: bool, au_len: usize) -> std::io::Result<([u8; 4], Vec<u8>, Vec<u8>)> {
@@ -143,12 +138,7 @@ impl Writer {
     fn write_parts(&mut self, parts: &[&[u8]]) -> std::io::Result<()> {
         match self {
             Writer::Tcp(stream) => write_all_vectored(stream, parts),
-            Writer::Usb(stream) => {
-                for part in parts {
-                    stream.write_all(part).map_err(usb_io_error)?;
-                }
-                stream.flush().map_err(usb_io_error)
-            }
+            Writer::Stream(stream) => stream.write_parts(parts),
         }
     }
 }
@@ -157,22 +147,9 @@ impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
             Reader::Tcp(stream) => stream.read(buf),
-            Reader::Usb(stream) => stream.read(buf).map_err(usb_io_error),
+            Reader::Stream(stream) => stream.read(buf),
         }
     }
-}
-
-fn usb_io_error(error: std::io::Error) -> std::io::Error {
-    #[cfg(target_os = "macos")]
-    if error.get_ref().and_then(|e| e.downcast_ref::<nusb::transfer::TransferError>())
-        == Some(&nusb::transfer::TransferError::Unknown(0xe00002ed))
-    {
-        return std::io::Error::new(
-            std::io::ErrorKind::ConnectionAborted,
-            "USB device not responding (IOKit 0xe00002ed); check the USB cable and hub",
-        );
-    }
-    error
 }
 
 fn connect_once(addr: &str) -> std::io::Result<TcpStream> {
@@ -207,86 +184,34 @@ fn open_tcp(addr: &str, timeout: Duration) -> Result<(Writer, Reader, TcpStream)
     Ok((Writer::Tcp(writer), Reader::Tcp(stream), raw))
 }
 
-fn open_usb(serial: Option<&str>) -> Result<(Writer, Reader, (Device, Interface), String), String> {
-    let usb = crate::usb::discover(serial)?;
-    let endpoints = usb.endpoints;
-    let in_endpoint = usb
-        .interface
-        .endpoint::<Bulk, In>(endpoints.in_address)
-        .map_err(|e| format!("cannot open video interface IN endpoint ({e})"))?;
-    let out_endpoint = usb
-        .interface
-        .endpoint::<Bulk, Out>(endpoints.out_address)
-        .map_err(|e| format!("cannot open video interface OUT endpoint ({e})"))?;
-    // A full-size USB packet does not terminate a larger bulk transfer.
-    // Read one packet at a time so sparse frame reports are not held until
-    // a short packet or 64 KiB of subsequent traffic arrives.
-    let reader = EndpointRead::new(in_endpoint, endpoints.in_max_packet_size)
-        .with_num_transfers(2)
-        .with_read_timeout(Duration::from_millis(100));
-    let writer = EndpointWrite::new(out_endpoint, 64 * 1024)
-        .with_write_timeout(Duration::from_secs(2));
-    let name = format!("USB bulk interface {}", endpoints.interface_number);
-    Ok((
-        Writer::Usb(writer),
-        Reader::Usb(reader),
-        (usb.device, usb.interface),
-        name,
-    ))
-}
-
-/// USB: claim the video interface, then start the bridge through the control link (when asked
-/// to). Claiming first means a second eyepiece-pc stops at "in use" instead of replacing the
-/// bridge of the first one's session. No fallback to anything else.
-fn select_initial<T>(
-    requested: &LinkTransport,
-    open_tcp: impl FnOnce() -> Result<T, String>,
-    launch: impl FnOnce(Option<&str>, &[String]) -> Result<(), String>,
-    open_usb: impl FnOnce(Option<&str>) -> Result<T, String>,
-) -> Result<(T, LinkTransport), String> {
-    match requested {
-        LinkTransport::Tcp => open_tcp().map(|opened| (opened, LinkTransport::Tcp)),
-        LinkTransport::UsbBulk { serial, launch: args } => {
-            let opened = open_usb(serial.as_deref())
-                .map_err(|error| format!("cannot connect to the bridge over USB: {error}"))?;
-            if let Some(args) = args {
-                launch(serial.as_deref(), args)?;
-            }
-            Ok((opened, requested.clone()))
-        }
-    }
+/// USB: start the bridge through the control link (when asked to), then open its stream on the
+/// same connection (only the launched instance may answer). No fallback to anything else.
+fn open_stream(serial: Option<&str>, launch: Option<&[String]>, log: &dyn Fn(String)) -> Result<(Writer, Reader, String), String> {
+    let stream = crate::control::bridge_stream(serial, launch, log)
+        .map_err(|error| format!("cannot connect to the bridge over USB: {error}"))?;
+    let name = format!("link stream {} on USB interface {}", stream.channel, stream.interface());
+    let reader = stream.reader();
+    Ok((Writer::Stream(stream), Reader::Stream(reader), name))
 }
 
 impl Link {
     /// Connect (retrying until `connect_timeout`) and start the receive + ping threads.
     pub fn connect(o: &LinkOptions, log: LogFn) -> Result<Arc<Link>, String> {
-        let ((writer, mut reader, raw, usb, transport_name), selected_transport) = select_initial(
-            &o.transport,
-            || {
+        let (writer, reader, raw, transport_name) = match &o.transport {
+            LinkTransport::Tcp => {
                 let (writer, reader, raw) = open_tcp(&o.addr, o.connect_timeout)?;
-                Ok((
-                    writer,
-                    reader,
-                    Some(raw),
-                    None,
-                    format!("TCP {}", o.addr),
-                ))
-            },
-            |serial, args| crate::control::launch_bridge(serial, args, &*log).map(|_| ()),
-            |serial| {
-                let (writer, reader, usb, name) = open_usb(serial)?;
-                Ok((writer, reader, None, Some(usb), name))
-            },
-        )?;
-        // After the launch (the previous bridge is gone) and before our first byte (the bridge
-        // says nothing until then), whatever the IN endpoint holds is left from the previous
-        // session, possibly the tail of a message it was sending: it would break the framing.
-        if let Reader::Usb(r) = &mut reader {
-            let stale = drain_stale(r, Duration::from_millis(500));
-            if stale > 0 {
-                log(format!("discarded {stale} bytes left on the video interface by the previous session"));
+                (writer, reader, Some(raw), format!("TCP {}", o.addr))
             }
-        }
+            LinkTransport::Usb { serial, launch } => {
+                let (writer, reader, name) = open_stream(serial.as_deref(), launch.as_deref(), &*log)?;
+                (writer, reader, None, name)
+            }
+        };
+        Link::start(writer, reader, raw, transport_name, o, log)
+    }
+
+    /// The threads over an open transport.
+    fn start(writer: Writer, reader: Reader, raw: Option<TcpStream>, transport_name: String, o: &LinkOptions, log: LogFn) -> Result<Arc<Link>, String> {
         let ot = match &o.opentrack {
             Some(a) if !a.is_empty() => {
                 let addr = a
@@ -320,10 +245,9 @@ impl Link {
         let link = Arc::new(Link {
             raw,
             sock: Mutex::new(Some(writer)),
-            usb: Mutex::new(usb),
             rx_thread: Mutex::new(None),
             transport_name,
-            selected_transport,
+            selected_transport: o.transport.clone(),
             shared,
             configure_lock: Mutex::new(()),
             next_configure_id: AtomicU32::new(1),
@@ -368,8 +292,8 @@ impl Link {
         drop(_gui_ack);
         drop(_ack);
         self.shutdown_io();
-        // the receive thread holds the reader (and with it the interface) until it sees `alive`
-        // false, within its 100 ms read timeout; wait for it unless this is that thread
+        // the receive thread holds the reader until it sees `alive` false, within its 100 ms read
+        // timeout (a closed stream ends it at once); wait for it unless this is that thread
         let rx_thread = self.rx_thread.lock().unwrap().take();
         if let Some(t) = rx_thread {
             if t.thread().id() != std::thread::current().id() {
@@ -397,8 +321,11 @@ impl Link {
         if let Some(raw) = &self.raw {
             let _ = raw.shutdown(std::net::Shutdown::Both);
         }
-        self.sock.lock().unwrap().take();
-        self.usb.lock().unwrap().take();
+        // a link stream ends with its writer (StreamClose); the connection stays for the next one
+        let writer = self.sock.lock().unwrap().take();
+        if let Some(Writer::Stream(stream)) = writer {
+            stream.close();
+        }
     }
 
     fn write_parts(&self, parts: &[&[u8]]) -> std::io::Result<()> {
@@ -745,21 +672,6 @@ fn bridge_ack_id(id: Option<&str>) -> std::io::Result<u32> {
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid bridge acknowledgement ID"))
 }
 
-/// Read and drop what arrives until the endpoint is quiet for one read timeout (at most `limit`).
-fn drain_stale<R: Read>(reader: &mut R, limit: Duration) -> usize {
-    let t0 = Instant::now();
-    let mut buf = [0u8; 4096];
-    let mut dropped = 0;
-    while t0.elapsed() < limit {
-        match reader.read(&mut buf) {
-            Ok(n) => dropped += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,                     // TimedOut: quiet
-        }
-    }
-    dropped
-}
-
 fn read_exact_active<R: Read>(reader: &mut R, buf: &mut [u8], alive: &AtomicBool) -> std::io::Result<()> {
     let mut offset = 0;
     while offset < buf.len() {
@@ -806,25 +718,6 @@ fn write_all_vectored(s: &mut TcpStream, parts: &[&[u8]]) -> std::io::Result<()>
 
 #[cfg(test)]
 mod tests {
-    /// Chunks, then a read timeout (an endpoint that went quiet).
-    struct Chunks(Vec<Vec<u8>>);
-    impl Read for Chunks {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.0.is_empty() {
-                return Err(std::io::ErrorKind::TimedOut.into());
-            }
-            let c = self.0.remove(0);
-            buf[..c.len()].copy_from_slice(&c);
-            Ok(c.len())
-        }
-    }
-
-    #[test]
-    fn drain_stale_drops_until_quiet() {
-        let mut r = Chunks(vec![vec![1; 300], vec![], vec![2; 212]]);
-        assert_eq!(drain_stale(&mut r, Duration::from_secs(1)), 512);
-        assert_eq!(drain_stale(&mut Chunks(vec![]), Duration::from_secs(1)), 0);
-    }
     use super::*;
     use std::collections::VecDeque;
 
@@ -1163,29 +1056,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
-    fn usb_not_responding_is_fatal_but_read_poll_timeouts_are_not() {
-        use nusb::transfer::TransferError;
-
-        let error = usb_io_error(TransferError::Unknown(0xe00002ed).into());
-        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
-        assert!(error.to_string().contains("USB device not responding"));
-        assert!(error.to_string().contains("USB cable"));
-
-        for error in [
-            std::io::Error::from(std::io::ErrorKind::TimedOut),
-            TransferError::Cancelled.into(),
-            TransferError::Unknown(0x1234).into(),
-        ] {
-            let kind = error.kind();
-            let message = error.to_string();
-            let mapped = usb_io_error(error);
-            assert_eq!(mapped.kind(), kind);
-            assert_eq!(mapped.to_string(), message);
-        }
-    }
-
-    #[test]
     fn exact_read_preserves_fragments_across_timeouts() {
         let mut reader = FragmentedReader {
             steps: [
@@ -1280,7 +1150,6 @@ mod tests {
         let link = Arc::new(Link {
             sock: Mutex::new(Some(Writer::Tcp(client))),
             raw: Some(raw),
-            usb: Mutex::new(None),
             rx_thread: Mutex::new(None),
             transport_name: "TCP test".into(),
             selected_transport: LinkTransport::Tcp,
@@ -1322,57 +1191,93 @@ mod tests {
     }
 
     #[test]
-    fn usb_claims_the_video_interface_then_launches_the_bridge() {
-        let order = Mutex::new(Vec::new());
-        let requested = LinkTransport::UsbBulk { serial: Some("serial".into()), launch: Some(vec!["-1".into()]) };
-        let (selected, actual) = select_initial(
-            &requested,
-            || -> Result<&str, String> { panic!("no TCP for USB") },
-            |serial, args| {
-                assert_eq!((serial, args), (Some("serial"), &["-1".to_string()][..]));
-                order.lock().unwrap().push("launch");
-                Ok(())
-            },
-            |serial| {
-                assert_eq!(serial, Some("serial"));
-                order.lock().unwrap().push("video");
-                Ok("bulk")
-            },
-        )
-        .unwrap();
-        assert_eq!(selected, "bulk");
-        assert!(matches!(actual, LinkTransport::UsbBulk { launch: Some(_), .. }), "reconnects launch again");
-        assert_eq!(*order.lock().unwrap(), ["video", "launch"]);
+    fn a_session_runs_over_a_link_stream_and_closes_it() {
+        use crate::control::{fake, pb};
+        let (control, goggles) = fake::connected();
+        let opener = {
+            let control = control.clone();
+            std::thread::spawn(move || control.open_stream(crate::control::BRIDGE_ENTRY, 7))
+        };
+        let r = goggles.next_request();
+        goggles.answer(r.id, pb::Code::Ok, Some(pb::response::Body::StreamOpened(pb::StreamOpened { channel: 1 })));
+        let stream = opener.join().unwrap().unwrap();
+        // the bridge says Info at once, in pieces across stream frames
+        let info = bridge_frame(wire::envelope::Message::Info(wire::Info {
+            version: EP_VERSION, framebuffer_width: 1920, framebuffer_height: 1080, ..Default::default()
+        })).unwrap();
+        let (a, b) = info.split_at(3);
+        goggles.to_client.send(crate::control::frame_bytes(1, a)).unwrap();
+        goggles.to_client.send(crate::control::frame_bytes(1, b)).unwrap();
+        let options = LinkOptions {
+            addr: String::new(), transport: LinkTransport::Usb { serial: None, launch: None },
+            connect_timeout: Duration::from_secs(2), opentrack: None,
+            print_pose: false, head_tracking: false,
+        };
+        let reader = stream.reader();
+        let link = Link::start(Writer::Stream(stream), Reader::Stream(reader), None, "test".into(), &options, Arc::new(|_| {})).unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        while link.info().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(link.info().unwrap().fb_w, 1920);
+        // the PC's messages arrive as the bridge's length-prefixed protobuf on the stream's channel
+        let (channel, payload) = goggles.next();
+        assert_eq!(channel, 1);
+        let len = u32::from_be_bytes(payload[..4].try_into().unwrap()) as usize;
+        let ping = wire::Envelope::decode(&payload[4..4 + len]).unwrap();
+        assert!(matches!(ping.message, Some(wire::envelope::Message::Ping(_))));
+        // closing the session closes the stream; the connection stays
+        let closer = std::thread::spawn({
+            let link = link.clone();
+            move || link.close()
+        });
+        let close = loop {
+            let (channel, payload) = goggles.next();
+            if channel == 0 {
+                break pb::ClientMessage::decode(&payload[..]).unwrap();
+            }
+        };
+        let Some(pb::client_message::Body::Request(r)) = close.body else { panic!("expected StreamClose") };
+        assert!(matches!(r.body, Some(pb::request::Body::StreamClose(c)) if c.channel == 1));
+        goggles.answer(r.id, pb::Code::Ok, None);
+        closer.join().unwrap();
+        assert!(!link.alive());
+        assert!(control.alive());
     }
 
     #[test]
-    fn a_busy_video_interface_launches_nothing_and_nothing_falls_back() {
-        let requested = LinkTransport::UsbBulk { serial: None, launch: Some(vec![]) };
-        let result = select_initial(
-            &requested,
-            || -> Result<&str, String> { panic!("no TCP fallback") },
-            |_, _| panic!("another session's bridge must not be replaced"),
-            |_| Err("the goggles' video interface is in use by another program".into()),
-        );
-        assert!(matches!(result, Err(error) if error.contains("in use")));
-        let failed = select_initial(
-            &requested,
-            || -> Result<&str, String> { panic!("no TCP fallback") },
-            |_, _| Err("PC Display is not installed on the goggles".into()),
-            |_| Ok("bulk"),
-        );
-        assert!(matches!(failed, Err(error) if error.contains("not installed")));
-    }
-
-    #[test]
-    fn without_launch_the_running_bridge_is_used() {
-        let requested = LinkTransport::UsbBulk { serial: None, launch: None };
-        let result = select_initial(
-            &requested,
-            || -> Result<&str, String> { panic!("no TCP") },
-            |_, _| panic!("no launch"),
-            |_| Err("goggles not found in tinkerglass USB mode".into()),
-        );
-        assert!(matches!(result, Err(error) if error.contains("over USB") && error.contains("not found")));
+    fn the_goggles_ending_the_stream_ends_the_session() {
+        use crate::control::{fake, pb};
+        let (control, goggles) = fake::connected();
+        let opener = {
+            let control = control.clone();
+            std::thread::spawn(move || control.open_stream(crate::control::BRIDGE_ENTRY, 0))
+        };
+        let r = goggles.next_request();
+        goggles.answer(r.id, pb::Code::Ok, Some(pb::response::Body::StreamOpened(pb::StreamOpened { channel: 2 })));
+        let stream = opener.join().unwrap().unwrap();
+        let options = LinkOptions {
+            addr: String::new(), transport: LinkTransport::Usb { serial: None, launch: None },
+            connect_timeout: Duration::from_secs(2), opentrack: None,
+            print_pose: false, head_tracking: false,
+        };
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let captured = messages.clone();
+        let reader = stream.reader();
+        let link = Link::start(Writer::Stream(stream), Reader::Stream(reader), None, "test".into(), &options,
+            Arc::new(move |m| captured.lock().unwrap().push(m))).unwrap();
+        goggles.send(pb::server_message::Body::Event(pb::Event {
+            body: Some(pb::event::Body::StreamClosed(pb::StreamClosed { channel: 2, reason: "the mod closed the stream".into() })),
+        }));
+        // the session is marked dead before its reason is logged: wait for both
+        let logged = || messages.lock().unwrap().iter().any(|m| m.contains("the mod closed the stream"));
+        let until = Instant::now() + Duration::from_secs(2);
+        while (link.alive() || !logged()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!link.alive());
+        assert!(logged(), "{:?}", messages.lock().unwrap());
+        link.close();
+        assert!(control.alive());
     }
 }
