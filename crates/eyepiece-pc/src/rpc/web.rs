@@ -27,6 +27,7 @@ use std::{
         mpsc,
     },
     thread,
+    time::Duration,
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, broadcast, mpsc as async_mpsc};
@@ -34,6 +35,8 @@ use tower_http::services::ServeDir;
 
 const CLIENT_QUEUE: usize = 16;
 const REQUEST_QUEUE: usize = 16;
+/// How long Quit waits for requests under way (an open file dialog is one).
+const QUIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Sites that may see whether eyepiece-pc runs (`/api/hello`): tinkerglass's web app, its pull
 /// request previews and its local development server. `EYEPIECE_DISCOVERY_ORIGINS` adds more
@@ -706,14 +709,20 @@ pub(super) fn run(startup: Startup, options: WebOptions) -> Result<(), WebError>
     let exit = tray_exit.clone();
     let serve = move || -> Result<(), WebError> {
         let result = runtime.block_on(async {
+            // Quit frees the port at once, but still sends its answer: the page closes its tab on that
+            let (quitting, quit) = tokio::sync::oneshot::channel();
+            let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+                shutdown.notified().await;
+                let _ = quitting.send(());
+            });
             tokio::select! {
-                result = axum::serve(listener, router).into_future() => {
+                result = server.into_future() => {
                     result.map_err(|e| format!("RPC server: {e}"))
                 }
                 result = tokio::signal::ctrl_c() => {
                     result.map_err(|e| format!("RPC shutdown signal: {e}"))
                 }
-                () = shutdown.notified() => Ok(()),
+                () = async { let _ = quit.await; tokio::time::sleep(QUIT_TIMEOUT).await } => Ok(()),
                 result = worker_done => {
                     Err(result.ok().flatten().unwrap_or_else(|| "RPC worker stopped unexpectedly".into()))
                 }
