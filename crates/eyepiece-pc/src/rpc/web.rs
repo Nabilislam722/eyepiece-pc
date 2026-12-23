@@ -130,6 +130,12 @@ fn allowed_header(headers: &HeaderMap, name: header::HeaderName, values: &HashSe
             .is_some_and(|value| values.contains(value))
 }
 
+/// Whether the browser may keep its copy of a file: only those with a content hash in their name.
+/// Without a Cache-Control header it guesses, and shows its copy of the page for hours after Quit.
+fn cacheable(path: &str) -> bool {
+    path.starts_with("/_app/immutable/")
+}
+
 async fn protect(State(app): State<App>, request: HttpRequest<Body>, next: Next) -> HttpResponse {
     let host_ok = allowed_header(request.headers(), header::HOST, &app.hosts);
     let method_ok = matches!(
@@ -142,11 +148,15 @@ async fn protect(State(app): State<App>, request: HttpRequest<Body>, next: Next)
     if !method_ok {
         return (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed").into_response();
     }
+    let cacheable = cacheable(request.uri().path());
     let mut response = next.run(request).await;
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         header::HeaderValue::from_static("nosniff"),
     );
+    if !cacheable {
+        response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    }
     response
 }
 
@@ -887,6 +897,14 @@ mod tests {
             "null",
         ] {
             assert!(!discovery_origin_allowed(denied, &extra), "{denied}");
+        }
+    }
+
+    #[test]
+    fn the_browser_keeps_only_files_with_a_hash_in_their_name() {
+        assert!(cacheable("/_app/immutable/chunks/B6ezURaL.js"));
+        for path in ["/", "/index.html", "/_app/version.json", "/api/session"] {
+            assert!(!cacheable(path), "{path}");
         }
     }
 
